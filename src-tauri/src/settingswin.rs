@@ -144,7 +144,7 @@ fn key_vk(k: &str) -> Option<(String, u32)> {
     Some((name.to_string(), vk))
 }
 
-/// "alt+shift+space" -> Some(("Alt+Shift+Space", mods, vk)). Needs exactly one key and a modifier (a bare F1-F24 is allowed).
+/// "alt+shift+space" -> Some(("Alt+Shift+Space", mods, vk)). Needs exactly one key; modifiers are optional.
 pub fn parse_combo(spec: &str) -> Option<(String, u32, u32)> {
     let (mut mods, mut key) = (0u32, None);
     for part in spec.split('+').map(str::trim) {
@@ -162,10 +162,6 @@ pub fn parse_combo(spec: &str) -> Option<(String, u32, u32)> {
         }
     }
     let (name, vk) = key?;
-    let fkey = (0x70..=0x87).contains(&vk);
-    if mods == 0 && !fkey {
-        return None;
-    }
     let mut s = String::new();
     for (m, n) in [(MOD_CTRL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_WIN, "Win")] {
         if mods & m != 0 {
@@ -204,6 +200,8 @@ pub fn conflict(norm: &str, action: &str, bound: &[(String, String)]) -> Option<
 }
 
 /// Try the combo against the OS: RegisterHotKey + immediate UnregisterHotKey. False = another program owns it.
+/// No longer used by `check` (any hotkey may be saved, even one another program holds); kept for reference.
+#[allow(dead_code)]
 fn os_free(mods: u32, vk: u32) -> bool {
     static LOCK: Mutex<()> = Mutex::new(());
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,20 +216,13 @@ fn os_free(mods: u32, vk: u32) -> bool {
 }
 
 fn check(combo: &str, action: &str) -> Value {
-    let Some((norm, mods, vk)) = parse_combo(combo) else { return json!({ "ok": false, "reason": "invalid" }) };
+    let Some((norm, _mods, _vk)) = parse_combo(combo) else { return json!({ "ok": false, "reason": "invalid" }) };
     let b = bound();
     if let Some(by) = conflict(&norm, action, &b) {
         return json!({ "ok": false, "reason": if by == "quit" { "reserved" } else { "used" }, "by": by, "combo": norm });
     }
-    // The app itself holds its current combo, so the OS would refuse it: only unchanged combos skip the OS test.
-    if b.iter().any(|(a, c)| a == action && c.eq_ignore_ascii_case(&norm)) {
-        return json!({ "ok": true, "combo": norm });
-    }
-    if os_free(mods, vk) {
-        json!({ "ok": true, "combo": norm })
-    } else {
-        json!({ "ok": false, "reason": "taken", "combo": norm })
-    }
+    // No OS probe on purpose: the user may assign any key, even one another program already holds.
+    json!({ "ok": true, "combo": norm })
 }
 
 /// {ok:true, combo} when the combo can be bound to `action`; {ok:false, reason: invalid|reserved|used|taken, by?}.
@@ -282,8 +273,8 @@ mod tests {
         assert_eq!(parse_combo("Shift + Ctrl + v").unwrap().0, "Ctrl+Shift+V");
         assert_eq!(parse_combo("Ctrl+Alt+i").unwrap(), ("Ctrl+Alt+I".into(), MOD_CTRL | MOD_ALT, 'I' as u32));
         assert_eq!(parse_combo("f9").unwrap(), ("F9".into(), 0, 0x78));
+        assert_eq!(parse_combo("a").unwrap(), ("A".into(), 0, 'A' as u32), "a bare key is allowed");
         assert_eq!(parse_combo("win+arrowup").unwrap().0, "Win+Up");
-        assert!(parse_combo("A").is_none(), "a bare letter is not a hotkey");
         assert!(parse_combo("Ctrl+").is_none());
         assert!(parse_combo("Ctrl+A+B").is_none());
         assert!(parse_combo("Ctrl+F25").is_none());

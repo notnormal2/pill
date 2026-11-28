@@ -152,16 +152,16 @@ fn hotkey_recorder_commits_through_hotkey_set() {
 }
 
 #[test]
-fn escape_cancels_the_recorder_and_backspace_clears() {
+fn escape_and_backspace_both_clear_the_hotkey() {
     let _g = motion_lock();
     let mut t = boot(json!({"language": "en"}), "hotkeys");
     t.click_act(&Act::Recorder("toggle".into()));
     t.key(KeyCode::Escape, Modifiers::NONE);
     assert!(t.v.borrow().model.recorder.active().is_none());
-    assert!(t.calls("hotkey_set").is_empty());
+    assert_eq!(t.calls("hotkey_set"), vec![json!({"action": "toggle", "combo": ""})], "Esc sets the hotkey to nothing");
     t.click_act(&Act::Recorder("toggle".into()));
     t.key(KeyCode::Backspace, Modifiers::NONE);
-    assert_eq!(t.calls("hotkey_set"), vec![json!({"action": "toggle", "combo": ""})]);
+    assert_eq!(t.calls("hotkey_set").len(), 2);
 }
 
 #[test]

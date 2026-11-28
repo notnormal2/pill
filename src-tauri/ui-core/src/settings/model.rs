@@ -754,7 +754,8 @@ mod tests {
         assert_eq!(m.combo_of("toggle"), "Ctrl+Alt+I", "not stored until the backend says ok");
         assert_eq!(m.try_set("hotkey.chat", json!("Ctrl+Alt+I")), Err(SetError::Hotkey(HotkeyError::Used)));
         assert_eq!(m.try_set("hotkey.chat", json!("Ctrl+Alt+Q")), Err(SetError::Hotkey(HotkeyError::Reserved)));
-        assert_eq!(m.try_set("hotkey.chat", json!("A")), Err(SetError::Hotkey(HotkeyError::Invalid)));
+        assert_eq!(m.try_set("hotkey.chat", json!("Ctrl")), Err(SetError::Hotkey(HotkeyError::Invalid)), "a modifier alone is not a shortcut");
+        assert!(m.try_set("hotkey.chat", json!("A")).is_ok(), "a bare key is allowed");
         assert_eq!(m.set("hotkey.chat", json!("")), vec![BackendCall::HotkeySet { action: "chat".into(), combo: String::new() }], "clearing is allowed");
         assert_eq!(m.on_hotkey_result("toggle", &json!({"ok": true, "combo": "Ctrl+Alt+K"})), HotkeyOutcome::Saved("Ctrl+Alt+K".into()));
         assert_eq!(m.combo_of("toggle"), "Ctrl+Alt+K");

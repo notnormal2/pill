@@ -10,9 +10,9 @@
 //  * reload() registers what is missing and unregisters what is gone. Everything runs on the main thread (the shortcut plugin hops
 //    there anyway). Each combo goes through the shortcut plugin first and, when the plugin refuses it, through a raw RegisterHotKey
 //    owned by one extra thread (same pair as before: plugin -> RegisterHotKey fallback).
-//  * strict reload (a `hotkey.*` key changed): the first combo that cannot be registered rolls everything back to the previous
-//    bindings and returns Err(text), so the app never ends up without its hotkeys. The caller (settings.rs) then restores the old
-//    setting values. Lenient reload (startup, module switches, hotkeys_reload): failures are only logged, the rest stays bound.
+//  * strict reload (a `hotkey.*` key changed): only an invalid / duplicate combo is refused (Err(text), the caller restores the old
+//    setting). A combo that ANOTHER PROGRAM already holds is no longer refused: the setting is saved, the failed registration is only
+//    logged and retried on the next reload. Lenient reload (startup, module switches, hotkeys_reload): failures are only logged.
 use crate::ui::bus;
 use crate::settings;
 use crate::settingswin::{parse_combo, ACTIONS};
@@ -278,34 +278,16 @@ fn apply(app: &AppHandle, strict: &[String]) -> Result<(), String> {
         unregister(app, r);
     }
     let mut added: Vec<Reg> = Vec::new();
-    let mut failed: Option<String> = None;
     for (a, c) in &want {
         if keep.iter().any(|r| r.action == *a) {
             continue;
         }
+        // A combo another program already holds is NOT an error any more: the setting is saved anyway, the failure is
+        // only logged, and the next reload (startup, module switch, hotkeys_reload) tries again.
         match register(app, a, c) {
             Ok(r) => added.push(r),
-            Err(e) if strict.contains(a) => {
-                failed = Some(format!("{a}: {e}"));
-                break;
-            }
             Err(e) => eprintln!("hotkeys: {a} ({c}): {e}"),
         }
-    }
-    if let Some(e) = failed {
-        // roll back: drop what this round added, give the previous bindings back
-        for r in &added {
-            unregister(app, r);
-        }
-        let mut back = keep;
-        for r in gone {
-            match register(app, &r.action, &r.combo) {
-                Ok(n) => back.push(n),
-                Err(e2) => eprintln!("hotkeys: could not restore {} ({}): {e2}", r.action, r.combo),
-            }
-        }
-        *regs = back;
-        return Err(e);
     }
     *regs = keep.into_iter().chain(added).collect();
     Ok(())

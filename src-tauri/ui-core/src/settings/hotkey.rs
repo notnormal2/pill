@@ -1,5 +1,5 @@
 //! Hotkeys page logic: the action table, combo parsing/conflicts (a pure port of `settingswin.rs`), and the key recorder
-//! state machine of `settings.js` (Esc cancels, Backspace/Delete clears, a combo needs a modifier). The OS side
+//! state machine of `settings.js` (Esc and Backspace/Delete clear the binding, a modifier is optional). The OS side
 //! (`RegisterHotKey` probe, registration) stays in the backend: the UI sends `hotkey_set { action, combo }` and shows the
 //! reason it gets back (`invalid | reserved | used | taken`).
 use crate::settings::tr::{tr, Tr};
@@ -99,7 +99,7 @@ pub struct Combo {
     pub vk: u32,
 }
 
-/// "alt+shift+space" -> "Alt+Shift+Space". Needs exactly one key and a modifier (a bare F1-F24 is allowed).
+/// "alt+shift+space" -> "Alt+Shift+Space". Needs exactly one key; modifiers are optional (a bare "A" or "F9" is allowed).
 pub fn parse_combo(spec: &str) -> Option<Combo> {
     let (mut mods, mut key) = (0u32, None);
     for part in spec.split('+').map(str::trim) {
@@ -117,10 +117,6 @@ pub fn parse_combo(spec: &str) -> Option<Combo> {
         }
     }
     let (name, vk) = key?;
-    let fkey = (0x70..=0x87).contains(&vk);
-    if mods == 0 && !fkey {
-        return None;
-    }
     let mut s = String::new();
     for (m, n) in [(MOD_CTRL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_WIN, "Win")] {
         if mods & m != 0 {
@@ -178,7 +174,7 @@ impl HotkeyError {
     /// The line shown under the row (red). `Action` and unknown reasons read "Could not save", like the JS page.
     pub fn message(self) -> Tr {
         match self {
-            HotkeyError::Invalid => tr("Нужна клавиша-модификатор: Ctrl, Alt, Shift или Win", "A modifier key is needed: Ctrl, Alt, Shift or Win"),
+            HotkeyError::Invalid => tr("Это сочетание не поддерживается", "This shortcut is not supported"),
             HotkeyError::Reserved => tr("Это сочетание зарезервировано: Ctrl+Alt+Q закрывает Pill", "This shortcut is reserved: Ctrl+Alt+Q quits Pill"),
             HotkeyError::Used => tr("Уже занято другим действием", "Already used by another action"),
             HotkeyError::Taken => tr("Занято другой программой", "Taken by another program"),
@@ -294,11 +290,11 @@ pub fn key_caps(combo: &str) -> Vec<String> {
 
 pub const NOT_ASSIGNED: Tr = tr("не назначено", "not assigned");
 pub const PRESS_SHORTCUT: Tr = tr("Нажмите сочетание…", "Press the shortcut…");
-pub const RECORDER_TOOLTIP: Tr = tr("Нажмите, затем сочетание клавиш. Esc — отмена, Backspace — сбросить", "Click, then press the shortcut. Esc cancels, Backspace clears");
+pub const RECORDER_TOOLTIP: Tr = tr("Нажмите, затем клавишу или сочетание. Esc или Backspace — очистить", "Click, then press a key or a shortcut. Esc or Backspace clears");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecStep {
-    /// Stop recording, show the old combo again.
+    /// Stop recording, show the old combo again (no longer produced by a key: Esc now clears; kept for the UI handler).
     Cancel,
     /// Stop recording and commit "" (clears the binding).
     Clear,
@@ -336,8 +332,9 @@ impl Recorder {
     pub fn key_down(&mut self, e: &KeyEvent) -> Option<RecStep> {
         self.active.as_ref()?;
         if e.key == "Escape" {
+            // Esc = "set to nothing" (clears the binding), whatever modifiers are held
             self.active = None;
-            return Some(RecStep::Cancel);
+            return Some(RecStep::Clear);
         }
         let mods = held_mods(e);
         if (e.key == "Backspace" || e.key == "Delete") && mods.is_empty() {
@@ -403,7 +400,9 @@ mod tests {
         assert_eq!(parse_combo("Ctrl+Alt+i").unwrap(), Combo { text: "Ctrl+Alt+I".into(), mods: MOD_CTRL | MOD_ALT, vk: 'I' as u32 });
         assert_eq!((parse_combo("f9").unwrap().text, parse_combo("f9").unwrap().vk), ("F9".to_string(), 0x78));
         assert_eq!(parse_combo("win+arrowup").unwrap().text, "Win+Up");
-        for bad in ["A", "Ctrl+", "Ctrl+A+B", "Ctrl+F25", "Ctrl+Alt", ""] {
+        assert_eq!(parse_combo("a").unwrap(), Combo { text: "A".into(), mods: 0, vk: 'A' as u32 }, "a bare key is allowed");
+        assert_eq!(parse_combo("space").unwrap().text, "Space");
+        for bad in ["Ctrl+", "Ctrl+A+B", "Ctrl+F25", "Ctrl+Alt", ""] {
             assert!(parse_combo(bad).is_none(), "{bad}");
         }
     }
@@ -418,6 +417,7 @@ mod tests {
         assert_eq!(check_local("ctrl+alt+i", "chat", &b), Err(HotkeyError::Used));
         assert_eq!(check_local("Ctrl+Alt+Q", "qr", &b), Err(HotkeyError::Reserved));
         assert_eq!(check_local("Ctrl", "qr", &b), Err(HotkeyError::Invalid));
+        assert_eq!(check_local("k", "qr", &b).as_deref(), Ok("K"), "a bare key is fine");
         assert_eq!(check_local("ctrl+alt+z", "qr", &b).as_deref(), Ok("Ctrl+Alt+Z"));
         assert_eq!(check_local("", "qr", &b).as_deref(), Ok(""));
         assert_eq!(check_local("Ctrl+Alt+Z", "nope", &b), Err(HotkeyError::Action));
@@ -450,7 +450,8 @@ mod tests {
         assert!(r.active().is_none());
         r.start("chat");
         assert_eq!(r.start("voice").as_deref(), Some("chat"), "starting another stops the first");
-        assert_eq!(r.key_down(&ev("Escape", "Escape", "")), Some(RecStep::Cancel));
+        assert_eq!(r.key_down(&ev("Escape", "Escape", "")), Some(RecStep::Clear), "Esc clears the binding");
+        assert!(r.active().is_none());
         r.start("chat");
         assert_eq!(r.key_down(&ev("Backspace", "Backspace", "")), Some(RecStep::Clear));
         r.start("chat");
@@ -458,6 +459,8 @@ mod tests {
         assert!(r.cancel() && !r.cancel(), "click outside / blur");
         r.start("chat");
         assert_eq!(r.key_down(&ev("F5", "F5", "")), Some(RecStep::Commit("F5".into())));
+        r.start("chat");
+        assert_eq!(r.key_down(&ev("k", "KeyK", "")), Some(RecStep::Commit("K".into())), "no modifier needed");
     }
 
     #[test]
